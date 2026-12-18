@@ -513,3 +513,10 @@ def strip_structural_tag_excludes(structural_tag: Any, tokens: Iterable[str]) ->
                 visit(getattr(node, key))
 
     visit(structural_tag)
+
+
+def _parse_finite_float(value: str) -> float:
+    number = float(value)
+    if not math.isfinite(number):
+        raise ValueError("Non-finite JSON number")
+    return number
