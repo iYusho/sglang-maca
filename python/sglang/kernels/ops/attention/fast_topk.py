@@ -1,8 +1,14 @@
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING, Optional
 
 import torch
+
+from sglang.srt.utils.common import is_maca
+
+_logger = logging.getLogger(__name__)
+_IS_MACA = is_maca()
 
 from sglang.kernels.jit.utils import (
     cache_once,
@@ -60,7 +66,47 @@ def fast_topk(
     -------
     CUDA int32 tensor [B, topk]
     """
-    batch = score.shape[0]
+    batch, L = score.shape
+    if _IS_MACA:
+        rs = (
+            torch.zeros(batch, dtype=torch.int32, device=score.device)
+            if row_starts is None
+            else row_starts.to(dtype=torch.int32)
+        )
+        lens = lengths.to(dtype=torch.int32)
+        if not torch.cuda.is_current_stream_capturing():
+            min_rs = int(rs.min().item()) if batch else 0
+            min_len = int(lens.min().item()) if batch else 0
+            max_end = int((rs + lens).max().item()) if batch else 0
+            if min_rs < 0 or min_len < 0 or max_end > L:
+                _logger.warning(
+                    "QSA fast_topk clamping out-of-range bounds: B=%d L=%d min_rs=%d min_len=%d max_end=%d",
+                    batch, L, min_rs, min_len, max_end,
+                )
+                rs = rs.clamp(0, max(L, 0))
+                lens = lens.clamp(0, max(L, 0) - rs)
+        k = min(topk, L)
+        if k == 0:
+            return score.new_full((batch, topk), -1, dtype=torch.int32)
+        col = torch.arange(L, device=score.device, dtype=torch.int32).unsqueeze(0)
+        if row_starts is None:
+            valid = col < lens.unsqueeze(1)
+        else:
+            valid = (col >= rs.unsqueeze(1)) & (col < (rs + lens).unsqueeze(1))
+        masked_score = torch.where(valid, score, -float("inf"))
+        _, raw_idx = torch.topk(masked_score, k, dim=-1, sorted=False)
+        rel_idx = raw_idx.to(torch.int32) - rs.unsqueeze(1)
+        rel_idx = torch.where(
+            (rel_idx >= 0) & (rel_idx < lens.unsqueeze(1)), rel_idx, -1
+        )
+        slot = torch.arange(k, device=score.device, dtype=torch.int32).unsqueeze(0)
+        use_naive = lens.unsqueeze(1) <= topk
+        naive_idx = torch.where(slot < lens.unsqueeze(1), slot, -1)
+        idx = torch.where(use_naive, naive_idx, rel_idx)
+        if k < topk:
+            idx = torch.cat([idx, score.new_full((batch, topk - k), -1, dtype=torch.int32)], dim=1)
+        return idx
+
     if row_starts is None:
         row_starts = torch.zeros(batch, dtype=torch.int32, device=score.device)
     indices = score.new_empty((batch, topk), dtype=torch.int32)
