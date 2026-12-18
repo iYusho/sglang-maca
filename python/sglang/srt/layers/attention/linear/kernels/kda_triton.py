@@ -16,9 +16,12 @@ if not is_cpu():
         fused_recurrent_linear_replayssm_decode,
     )
     from sglang.kernels.ops.attention.fla.kda import chunk_kda
-    from mcoplib.triton_fused_sigmoid_gating_delta_rule_update import (
-        fused_sigmoid_gating_delta_rule_update,
-    )
+    try:
+        from mcoplib.triton_fused_sigmoid_gating_delta_rule_update import (
+            fused_sigmoid_gating_delta_rule_update,
+        )
+    except ImportError:
+        fused_sigmoid_gating_delta_rule_update = None
 
 
 class TritonKDAKernel(LinearAttnKernelBase):

@@ -6,9 +6,14 @@ import torch
 import triton
 import triton.language as tl
 
-from mcoplib.triton_sglang_chunk_intra_token_parallel import (
-    chunk_kda_fwd_intra_token_parallel,
-)
+try:
+    from mcoplib.triton_sglang_chunk_intra_token_parallel import (
+        chunk_kda_fwd_intra_token_parallel,
+    )
+except ImportError:
+    from sglang.kernels.ops.attention.fla.chunk_intra_token_parallel import (
+        chunk_kda_fwd_intra_token_parallel,
+    )
 from sglang.kernels.ops.attention.fla.index import (
     prepare_chunk_indices,
 )

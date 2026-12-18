@@ -16,17 +16,30 @@ def moe_align_block_size(
     pad_sorted_token_ids=False,
     ignore_invalid_expert=False,
 ):
-    torch.ops.sgl_kernel.moe_align_block_size.default(
-        topk_ids,
-        num_experts,
-        block_size,
-        sorted_token_ids,
-        experts_ids,
-        num_tokens_post_pad,
-        cumsum_buffer,
-        pad_sorted_token_ids,
-        ignore_invalid_expert,
-    )
+    n_args = len(torch.ops.sgl_kernel.moe_align_block_size.default._schema.arguments)
+    if n_args == 8:
+        torch.ops.sgl_kernel.moe_align_block_size.default(
+            topk_ids,
+            num_experts,
+            block_size,
+            sorted_token_ids,
+            experts_ids,
+            num_tokens_post_pad,
+            cumsum_buffer,
+            pad_sorted_token_ids,
+        )
+    else:
+        torch.ops.sgl_kernel.moe_align_block_size.default(
+            topk_ids,
+            num_experts,
+            block_size,
+            sorted_token_ids,
+            experts_ids,
+            num_tokens_post_pad,
+            cumsum_buffer,
+            pad_sorted_token_ids,
+            ignore_invalid_expert,
+        )
 
 
 def topk_softmax(
@@ -75,13 +88,24 @@ def topk_sigmoid(
         renormalize: Whether to renormalize the top-k weights
         correction_bias: Per-expert bias correction [num_experts], must be float32 if provided
     """
-    torch.ops.sgl_kernel.topk_sigmoid.default(
-        topk_weights,
-        topk_ids,
-        gating_output,
-        renormalize,
-        correction_bias,
-    )
+    n_args = len(torch.ops.sgl_kernel.topk_sigmoid.default._schema.arguments)
+    if n_args == 6:
+        torch.ops.sgl_kernel.topk_sigmoid.default(
+            topk_weights,
+            topk_ids,
+            gating_output,
+            renormalize,
+            correction_bias,
+            None,
+        )
+    else:
+        torch.ops.sgl_kernel.topk_sigmoid.default(
+            topk_weights,
+            topk_ids,
+            gating_output,
+            renormalize,
+            correction_bias,
+        )
 
 
 def moe_sum_reduce(

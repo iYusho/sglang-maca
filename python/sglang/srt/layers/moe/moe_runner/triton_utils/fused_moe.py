@@ -42,7 +42,10 @@ from sglang.srt.utils import (
     is_musa,
     is_xpu,
 )
-from mcoplib.triton_situ_and_mul import situ_and_mul
+try:
+    from mcoplib.triton_situ_and_mul import situ_and_mul
+except ImportError:
+    situ_and_mul = None
 from sglang.srt.utils.common import is_maca
 from sglang.srt.utils.custom_op import register_custom_op
 

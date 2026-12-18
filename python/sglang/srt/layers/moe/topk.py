@@ -2035,9 +2035,14 @@ def biased_grouped_topk_gpu(
                 )
             # ===== END TO BE REFACTORED ====
             if is_maca():
-                from mcoplib.triton_sglang_moe_fused_gate import (
-                    moe_fused_gate as jit_gate,
-                )
+                try:
+                    from mcoplib.triton_sglang_moe_fused_gate import (
+                        moe_fused_gate as jit_gate,
+                    )
+                except ImportError:
+                    from sglang.kernels.ops.moe.moe_fused_gate import (
+                        moe_fused_gate as jit_gate,
+                    )
             else:
                 from sglang.kernels.ops.moe.moe_fused_gate import (
                     moe_fused_gate as jit_gate,
