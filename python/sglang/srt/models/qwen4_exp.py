@@ -14,7 +14,12 @@ import triton.language as tl
 from torch import nn
 
 from sglang.kernels.ops.elementwise.elementwise import fused_sigmoid_mul
-from sglang.srt.configs.qwen4_exp import Qwen4ExpConfig, Qwen4ExpTextConfig
+from sglang.kernels.ops.attention.dsv4.torch_quant import fake_quant_compressed_kv
+from sglang.srt.configs.qwen4_exp import (
+    QWEN4_MODEL_TYPES,
+    Qwen4ExpConfig,
+    Qwen4ExpTextConfig,
+)
 from sglang.srt.distributed import tensor_model_parallel_all_reduce
 from sglang.srt.distributed.device_communicators.pynccl_allocator import (
     use_symmetric_memory,
@@ -89,7 +94,7 @@ from sglang.srt.models.qwen4_exp_ple_table import (
     make_ple_file_prefetcher,
     make_ple_file_rss_trimmer,
 )
-from sglang.srt.runtime_context import get_parallel
+from sglang.srt.runtime_context import get_model, get_parallel
 from sglang.srt.utils import get_bool_env_var, is_hip, logger
 
 _use_aiter = get_bool_env_var("SGLANG_USE_AITER") and is_hip()
@@ -1440,6 +1445,33 @@ class _HCNorms:
     output: Optional[torch.Tensor] = None
 
 
+def _fused_kv_fp4_supported(x: torch.Tensor, head_dim: int) -> bool:
+    if not x.is_cuda or head_dim & (head_dim - 1) or head_dim % 16:
+        return False
+    from sglang.srt.utils.common import is_maca
+
+    if is_maca():
+        return True
+    if not is_hip():
+        return torch.cuda.get_device_capability(x.device) >= (8, 9)
+    return False
+
+
+def _kv_fp4_round_trip(x: torch.Tensor, head_dim: int) -> torch.Tensor:
+    if not _fused_kv_fp4_supported(x, head_dim):
+        return fake_quant_compressed_kv(x)
+    from sglang.kernels.ops.attention.dsv4.fp4_rope_fake_quant import (
+        rope_tail_fake_quant_fp4,
+    )
+
+    return rope_tail_fake_quant_fp4(
+        x.reshape(x.shape[0], -1, head_dim),
+        None,
+        0,
+        compressed_kv=True,
+    ).reshape(x.shape)
+
+
 def _has_ple(layer_id, config) -> bool:
     return (layer_id + 1) in config.ple_layer_ids
 
@@ -1755,6 +1787,10 @@ class Qwen4ExpAttentionDecoderLayer(
         from sglang.srt.layers.attention.qsa.glue import build_qsa_indexer
 
         self.is_qsa = is_qwen_qsa(config)
+        self.kv_fp4_quant = (
+            getattr(config, "source_model_type", None) in QWEN4_MODEL_TYPES
+            and get_model().kv_cache_dtype != "fp4_e4m3_block16"
+        )
         self._qsa_prefill_topk_bridge = None
         if self.is_qsa:
             self.indexer = build_qsa_indexer(
@@ -1855,6 +1891,9 @@ class Qwen4ExpAttentionDecoderLayer(
             hidden_states=hidden_states,
             forward_batch=forward_batch,
         )
+        if self.kv_fp4_quant:
+            k = _kv_fp4_round_trip(k, self.head_dim)
+            v = _kv_fp4_round_trip(v, self.head_dim)
 
         if overlap_indexer:
             with torch.cuda.stream(self.alt_stream):

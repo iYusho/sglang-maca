@@ -218,6 +218,7 @@ if HAS_TILELANG:
         return kernel
 
     @tilelang.jit(
+        execution_backend="cython" if is_maca() else "tvm_ffi",
         pass_configs={
             tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
             tilelang.PassConfigKey.TL_DISABLE_TMA_LOWER: True,
@@ -342,6 +343,7 @@ def tilelang_qsa_mqa_prefill(
         heads=heads,
         head_dim=head_dim,
         block_q=block_q,
+        num_stages=1 if is_maca() else 3,
         dtype=_TILELANG_DTYPES[scoring_dtype],
     )(
         q_padded.reshape(-1, head_dim),
@@ -364,6 +366,21 @@ _DECODE_CTAS_PER_ROW_LEVELS = (1, 16, 256)
 
 
 @functools.lru_cache(maxsize=None)
+
+@functools.lru_cache(maxsize=1)
+def _get_maca_runtime():
+    import ctypes
+
+    return ctypes.CDLL("/opt/maca/lib/libmcruntime.so")
+
+
+def _clear_maca_last_error() -> None:
+    try:
+        _get_maca_runtime().mcGetLastError()
+    except OSError:
+        pass
+
+
 def _num_sms(device_index: int) -> int:
     return torch.cuda.get_device_properties(device_index).multi_processor_count
 
@@ -433,6 +450,11 @@ def tilelang_qsa_mqa_decode(
             ],
             dim=1,
         )
+    cur_stream = torch.cuda.current_stream(q.device).cuda_stream
+    if is_maca() and torch.cuda.is_current_stream_capturing():
+        # Clear any pre-existing sticky MACA runtime error (e.g., mcErrorStreamCaptureImplicit
+        # left by earlier ops) so TileLang cython's TILELANG_CHECK_LAST_ERROR only checks this launch.
+        _clear_maca_last_error()
     _tilelang_qsa_mqa_decode_kernel(
         heads=kernel_heads,
         head_dim=head_dim,
@@ -447,6 +469,7 @@ def tilelang_qsa_mqa_decode(
         context_lens.to(device=q.device, dtype=torch.int32).contiguous(),
         logits,
         float(score_scale or math.sqrt(head_dim)),
+        **({"stream": cur_stream} if is_maca() else {}),
     )
     return logits
 
@@ -458,7 +481,9 @@ def qsa_mqa_prefill(
     row_ends: torch.Tensor,
     score_scale: Optional[float] = None,
 ) -> torch.Tensor:
-    if q.is_cuda and HAS_TILELANG:
+    # On MetaX MACA, TileLang prefill corrupts async GPU memory at ~100K+ context;
+    # keep chunked torch_qsa_mqa_prefill for prefill and TileLang for CUDA-graphed decode.
+    if q.is_cuda and HAS_TILELANG and not is_maca():
         return tilelang_qsa_mqa_prefill(q, k, row_starts, row_ends, score_scale)
     return torch_qsa_mqa_prefill(q, k, row_starts, row_ends, score_scale)
 
@@ -473,6 +498,8 @@ def qsa_mqa_decode(
     *,
     min_scored_len: int = 0,
 ) -> torch.Tensor:
+    # On MetaX MACA, _tilelang_qsa_mqa_decode_kernel uses execution_backend="cython"
+    # so the active CUDA Graph / alt_stream handle is forwarded cleanly.
     if q.is_cuda and HAS_TILELANG:
         return tilelang_qsa_mqa_decode(
             q,
