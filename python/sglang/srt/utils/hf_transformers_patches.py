@@ -66,6 +66,7 @@ def apply_all():
     _patch_removed_symbols()
     _patch_image_processor_kwargs()
     _patch_image_process_cuda_tensor()
+    _patch_torchvision_v2_compat()
 
     # v5 general patches
     _ensure_is_torch_fx_available_compat()
@@ -487,3 +488,47 @@ def patch_is_base_mistral_in_ci():
         logger.info("CI: patched _patch_mistral_regex to skip HF API calls")
 
     _is_base_mistral_patched = True
+
+
+def _patch_torchvision_v2_compat():
+    """Backfill torchvision.transforms.v2.functional ops required by transformers v5
+    when running against older torchvision builds (e.g. 0.15.1 on MACA)."""
+    try:
+        import torch
+        import torchvision.transforms.v2.functional as tvF
+        from PIL import Image as PILImage
+    except ImportError:
+        return
+
+    if not hasattr(tvF, "grayscale_to_rgb"):
+        def _grayscale_to_rgb(inpt):
+            if isinstance(inpt, PILImage.Image):
+                return inpt.convert("RGB")
+            if isinstance(inpt, torch.Tensor):
+                if inpt.ndim < 3:
+                    return inpt.unsqueeze(-3).repeat_interleave(3, dim=-3)
+                if inpt.shape[-3] == 1:
+                    return inpt.repeat_interleave(3, dim=-3)
+            return inpt
+
+        tvF.grayscale_to_rgb = _grayscale_to_rgb
+
+    if not hasattr(tvF, "to_dtype"):
+        def _to_dtype(inpt, dtype=None, scale: bool = False):
+            if dtype is None:
+                dtype = torch.float32
+            if not scale:
+                return inpt.to(dtype)
+            if hasattr(tvF, "convert_image_dtype"):
+                return tvF.convert_image_dtype(inpt, dtype)
+            if inpt.dtype == dtype:
+                return inpt
+            if inpt.is_floating_point() and not dtype.is_floating_point:
+                max_val = torch.iinfo(dtype).max
+                return (inpt.clamp(0.0, 1.0) * max_val).round().to(dtype)
+            if not inpt.is_floating_point() and dtype.is_floating_point:
+                max_val = torch.iinfo(inpt.dtype).max
+                return inpt.to(dtype) / float(max_val)
+            return inpt.to(dtype)
+
+        tvF.to_dtype = _to_dtype
