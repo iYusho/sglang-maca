@@ -162,11 +162,29 @@ if _is_cuda or _is_xpu or _is_musa:
         _flashinfer_rmsnorm_quant_available = False
 
     from sgl_kernel import (
-        fused_add_rmsnorm,
-        gemma_fused_add_rmsnorm,
-        gemma_rmsnorm,
-        rmsnorm,
+        fused_add_rmsnorm as _sgl_fused_add_rmsnorm,
+        gemma_fused_add_rmsnorm as _sgl_gemma_fused_add_rmsnorm,
+        gemma_rmsnorm as _sgl_gemma_rmsnorm,
+        rmsnorm as _sgl_rmsnorm,
     )
+
+    if is_maca():
+        def rmsnorm(input, weight, eps=1e-6, out=None, enable_pdl=None):
+            return _sgl_rmsnorm(input, weight, eps, out, False if enable_pdl is None else enable_pdl)
+
+        def fused_add_rmsnorm(input, residual, weight, eps=1e-6, enable_pdl=None):
+            return _sgl_fused_add_rmsnorm(input, residual, weight, eps, False if enable_pdl is None else enable_pdl)
+
+        def gemma_rmsnorm(input, weight, eps=1e-6, out=None, enable_pdl=None):
+            return _sgl_gemma_rmsnorm(input, weight, eps, out, False if enable_pdl is None else enable_pdl)
+
+        def gemma_fused_add_rmsnorm(input, residual, weight, eps=1e-6, enable_pdl=None):
+            return _sgl_gemma_fused_add_rmsnorm(input, residual, weight, eps, False if enable_pdl is None else enable_pdl)
+    else:
+        rmsnorm = _sgl_rmsnorm
+        fused_add_rmsnorm = _sgl_fused_add_rmsnorm
+        gemma_rmsnorm = _sgl_gemma_rmsnorm
+        gemma_fused_add_rmsnorm = _sgl_gemma_fused_add_rmsnorm
 _has_aiter_layer_norm = False
 _has_vllm_rms_norm = False
 _has_rocm_triton_gemma_rms_norm = False
