@@ -65,7 +65,10 @@ from sglang.srt.utils import (
     smart_to_rgb,
 )
 
+from sglang.srt.utils.common import is_maca
+
 _is_cpu = is_cpu()
+_is_maca = is_maca()
 _is_npu = is_npu()
 _is_xpu = is_xpu()
 
@@ -741,7 +744,11 @@ class BaseMultimodalProcessor(ABC):
         the same accelerator as the scheduler. A second preprocessing worker there
         adds device contention rather than CPU preprocessing parallelism.
         """
-        if _is_cpu or get_exec().deterministic.rl_on_policy_target is not None:
+        if (
+            _is_cpu
+            or _is_maca
+            or get_exec().deterministic.rl_on_policy_target is not None
+        ):
             return False
         if self.disable_fast_image_processor:
             return False
@@ -782,7 +789,11 @@ class BaseMultimodalProcessor(ABC):
         tokenizer process each carry their own ``base_gpu_id``.
         """
         server_args = self.server_args
-        if _is_cpu or get_exec().deterministic.rl_on_policy_target is not None:
+        if (
+            _is_cpu
+            or _is_maca
+            or get_exec().deterministic.rl_on_policy_target is not None
+        ):
             return "cpu"
         if _is_xpu:
             return "xpu"
